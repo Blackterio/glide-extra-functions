@@ -13,7 +13,7 @@
 -- hit the guard and your changes won't apply until the next restart.
 -- VERSION is the date of the release as YYMMDD, so the guard orders the
 -- versions across years. It's shown as vMMDDYY (261026 = v102626).
-local VERSION = 261104
+local VERSION = 261214
 
 if BlackterioExtraFunctions and ( BlackterioExtraFunctions._version or 0 ) >= VERSION then return end
 

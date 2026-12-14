@@ -39,7 +39,7 @@ DEFINE_BASECLASS( "base_glide_car" ) -- required for the extra functions
 
 --[[ DOORS, HOOD, TRUNK ]]
 
--- Pose parameters of the toggle animations (9 max)
+-- Pose parameters of the toggle animations (32 max, keys for the first 9)
 function ENT:GetAnimationConfig()
     return {
         count = 4,

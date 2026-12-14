@@ -17,7 +17,7 @@ DEFINE_BASECLASS( "base_glide_car" ) -- strictly necessary if you wanna make sup
 -- Custom config for doors animations
 function ENT:GetAnimationConfig()
     return {
-        count = 2, -- Door Count (9 max)
+        count = 2, -- Animation count (32 max). Keys exist for the first 9; the rest open by aiming or clicking
         names = { "doorfront", "doorback" }, -- pose parameter names, IN ORDER
 
         -- Sounds: omit these two keys to use the addon's default bus door
@@ -61,6 +61,22 @@ function ENT:GetAdvancedAnimationConfig()
 end
 ```
 
+## Move a bone instead of a pose parameter (v121426)
+### For parts that have their own bone but no pose parameter (Source allows 24 per model). No recompiling needed.
+### The name still goes in `names` and counts in `count`.
+
+```
+-- In GetAdvancedAnimationConfig:
+{
+name = "window_l",
+bones = { { name = "doorcabl_window", pos = Vector( -13, 0, 0 ) } }, -- pos and / or ang when fully open; several bones allowed
+clickToInteract = true, -- open it with a click from a seat
+aimToggle = false,      -- aiming at it on foot keeps opening the door behind it
+isDoor = false          -- not moved by "all animations"
+},
+```
+### `pos` and `ang` use the bone's own axes, so a part on a door stays on it while the door moves. If one bone has both, `pos` turns along with `ang`. Check in game which axis moves where. The bone needs a hitbox to be aimed at or clicked.
+
 ## Indicate that your vehicle has the animation system set
 ### Set this in `function ENT:OnUpdateAnimations()`
 ### IMPORTANT: if your vehicle does NOT use the main extra functions system
@@ -81,7 +97,7 @@ end
 ## Optional: query a door's state from your own code (works on server and client)
 
 ```
-    local isOpen = BlackterioCustomAnims.GetAnimationState( self, 1 ) -- animation index 1-9
+    local isOpen = BlackterioCustomAnims.GetAnimationState( self, 1 ) -- animation index 1-32
 ```
 
 ## Aim to open (doors, hood, trunk)

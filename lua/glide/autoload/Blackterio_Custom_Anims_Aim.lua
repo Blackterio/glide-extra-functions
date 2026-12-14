@@ -13,8 +13,9 @@
 
     Detection runs on the CLIENT, because only the client animates
     the bones. For each animation, the bones that its pose parameter
-    moves are found once per model (pose 0 -> 1 sweep), and the
-    model's hitboxes on those bones become the aim targets.
+    (or its "bones" entry) moves are found once per model (0 -> 1
+    sweep), and the model's hitboxes on those bones become the aim
+    targets.
 
     The SERVER validates the request and calls the same
     ToggleAnimation used by the keybinds: one bitmask, one cooldown,
@@ -128,13 +129,15 @@ local function IsClickEligible( config, animIndex )
     return config.clickToInteract == true
 end
 
--- Switches of the extra functions: click targets after the 9 animations.
+-- Switches of the extra functions: click targets after the animations (ids 33-38).
 --   flag    = config key that turns the click on
 --   feature = config key of the function itself (its pose parameter has to be animated)
 --   pose    = key of config.poseParameters with the pose that moves the switch
 --   action  = Glide input action to tap (the others are handled in PressSwitch)
-local SWITCH_KEY, SWITCH_LIGHTS, SWITCH_WIPERS, SWITCH_STALK, SWITCH_HORN, SWITCH_HANDBRAKE = 10, 11, 12, 13, 14, 15
-local SWITCH_FIRST, SWITCH_LAST = SWITCH_KEY, SWITCH_HANDBRAKE
+local SWITCH_FIRST = BlackterioCustomAnims.MAX_ANIMATIONS + 1   -- Blackterio_Custom_Anims.lua loads first
+local SWITCH_KEY, SWITCH_LIGHTS, SWITCH_WIPERS = SWITCH_FIRST, SWITCH_FIRST + 1, SWITCH_FIRST + 2
+local SWITCH_STALK, SWITCH_HORN, SWITCH_HANDBRAKE = SWITCH_FIRST + 3, SWITCH_FIRST + 4, SWITCH_FIRST + 5
+local SWITCH_LAST = SWITCH_HANDBRAKE
 
 local SWITCHES = {
     [SWITCH_KEY]       = { flag = "ignitionKeyClick", feature = "ignitionKey", pose = "ignitionKey" },
@@ -191,7 +194,7 @@ if SERVER then
         ply.bcaNextAimRequest = now + REQUEST_INTERVAL
 
         local vehicle   = net.ReadEntity()
-        local animIndex = net.ReadUInt( 4 )
+        local animIndex = net.ReadUInt( 8 )
         local wantEnter = net.ReadBool()
         local doorPos   = wantEnter and net.ReadVector() or nil
 
@@ -279,7 +282,7 @@ if SERVER then
         Click-to-interact: the seated player's client reports which part is
         under the crosshair (while the free look key is held), the click
         itself is read here, so it can also be kept away from Glide.
-        Targets 1-9 are animations, SWITCH_FIRST-SWITCH_LAST the switches
+        Targets below SWITCH_FIRST are animations, SWITCH_FIRST-SWITCH_LAST the switches
         of the extra functions (driver's seat only, like their Glide actions).
     ]]
     util.AddNetworkString( NET_CLICK )
@@ -370,7 +373,7 @@ if SERVER then
 
     net.Receive( NET_CLICK, function( _, ply )
         local vehicle   = net.ReadEntity()
-        local animIndex = net.ReadUInt( 5 )
+        local animIndex = net.ReadUInt( 8 )
 
         if not IsValid( ply ) then return end
 
@@ -479,7 +482,7 @@ if SERVER then
 
     net.Receive( NET_EXIT, function( _, ply )
         local vehicle   = net.ReadEntity()
-        local animIndex = net.ReadUInt( 4 )
+        local animIndex = net.ReadUInt( 8 )
 
         local last = ply.bcaLastExit
         ply.bcaLastExit = nil   -- one answer per exit
@@ -516,7 +519,7 @@ if SERVER then
         Exempt: players in noclip, players who disabled the aim system on
         their client, and vehicles without an enterable door.
     ]]
-    -- Server-side check: an aimable piece with aimEnter whose pose parameter exists on the model
+    -- Server-side check: an aimable piece with aimEnter whose pose parameter or bones exist on the model
     local function HasEnterDoor( vehicle, config )
         local cached = vehicle.bcaHasEnterDoor
         if cached ~= nil then return cached end
@@ -527,7 +530,7 @@ if SERVER then
             local poseName = config.names[i]
 
             if poseName and IsAimEligible( config, i ) and IsAimEnter( config, i )
-                and vehicle:LookupPoseParameter( poseName ) >= 0 then
+                and BlackterioCustomAnims.HasAnimationTarget( vehicle, config, poseName ) then
                 has = true
                 break
             end
@@ -567,7 +570,7 @@ if SERVER then
 end
 
 --[[----------------------------------------
-    CLIENT: part map (pose parameter -> hitboxes)
+    CLIENT: part map (animation -> hitboxes)
 ------------------------------------------]]
 
 local SCAN_RADIUS     = 200
@@ -632,21 +635,21 @@ local function BuildPartMap( vehicle, config, isEligible )
     for i = 1, config.count do
         local poseName = config.names[i]
 
-        if poseName and isEligible( config, i ) and vehicle:LookupPoseParameter( poseName ) >= 0 then
+        if poseName and isEligible( config, i ) and BlackterioCustomAnims.HasAnimationTarget( vehicle, config, poseName ) then
             -- Each pose is captured twice. A jigglebone keeps moving between captures of the
             -- same pose (noise) and only sometimes gets over the epsilon, so a bone counts as
             -- moved by the animation only if even its smallest closed -> open difference
             -- is well above its noise
-            vehicle:SetPoseParameter( poseName, 0 )
+            BlackterioCustomAnims.SetAnimationValue( vehicle, config, poseName, 0 )
             local closed  = SnapshotBones( vehicle, boneCount )
             local closed2 = SnapshotBones( vehicle, boneCount )
 
-            vehicle:SetPoseParameter( poseName, 1 )
+            BlackterioCustomAnims.SetAnimationValue( vehicle, config, poseName, 1 )
             local open  = SnapshotBones( vehicle, boneCount )
             local open2 = SnapshotBones( vehicle, boneCount )
 
             -- UpdateAnimations writes the real value again next frame anyway
-            vehicle:SetPoseParameter( poseName, lerp and lerp.poseValues[i] or 0 )
+            BlackterioCustomAnims.SetAnimationValue( vehicle, config, poseName, lerp and lerp.poseValues[i] or 0 )
 
             if next( closed ) == nil then return nil end   -- bones not set up yet, retry later
 
@@ -807,7 +810,7 @@ function BlackterioCustomAnims.GetAimPartMap( vehicle )
 end
 
 -- The animations and the switches a seated player can click, as one list for the
--- part map: 1-9 are the animations, SWITCH_FIRST-SWITCH_LAST the switches.
+-- part map: ids below SWITCH_FIRST are the animations, SWITCH_FIRST-SWITCH_LAST the switches.
 -- Cached on the entity (false = nothing to click).
 local function GetClickConfig( vehicle )
     local cached = vehicle._bcaClickCfg
@@ -1096,7 +1099,7 @@ net.Receive( NET_EXIT, function()
 
     net.Start( NET_EXIT )
     net.WriteEntity( vehicle )
-    net.WriteUInt( bestIndex, 4 )
+    net.WriteUInt( bestIndex, 8 )
     net.SendToServer()
 end )
 
@@ -1131,7 +1134,7 @@ hook.Add( "PlayerBindPress", "BlackterioCustomAnims.AimUse", function( ply, bind
 
     net.Start( NET_AIM )
     net.WriteEntity( aimed.vehicle )
-    net.WriteUInt( aimed.animIndex, 4 )
+    net.WriteUInt( aimed.animIndex, 8 )
     net.WriteBool( wantEnter )
     if wantEnter then net.WriteVector( aimed.pos ) end   -- open door center: picks the seat
     net.SendToServer()
@@ -1376,7 +1379,7 @@ hook.Add( "Think", "BlackterioCustomAnims.ClickTrack", function()
 
         net.Start( NET_CLICK )
         net.WriteEntity( vehicle )
-        net.WriteUInt( animIndex, 5 )
+        net.WriteUInt( animIndex, 8 )
         net.SendToServer()
     end
 end )

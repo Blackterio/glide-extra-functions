@@ -4,8 +4,9 @@ Glide.Print( "%s - By Blackterio", "Custom Animations Control" )
 
 --[[----------------------------------------
     Custom Animations Control System
-    Control up to 9 animations
-    with customizable keys
+    Control up to 32 animations; 1-9 have
+    customizable keys, the rest are opened by
+    aiming or clicking
 
     State is stored in a NW2Int bitmask on the vehicle
     ("blackterio_anims", bit N-1 = animation N open).
@@ -36,7 +37,9 @@ BlackterioCustomAnims = BlackterioCustomAnims or {}
 
 -- Global cooldown (seconds) applied to every animation toggle.
 local ANIM_COOLDOWN  = 0.5
-local MAX_ANIMATIONS = 9
+local MAX_ANIMATIONS = 32   -- one bit each in blackterio_anims (NW2Int)
+
+BlackterioCustomAnims.MAX_ANIMATIONS = MAX_ANIMATIONS
 
 -- Networked bitmask holding the open/closed state of all animations
 local NW_ANIMS = "blackterio_anims"
@@ -147,6 +150,7 @@ local function GetVehicleAnimConfig( vehicle )
                     aimEnter             = entry.aimEnter,
                     closesOnEnter        = entry.closesOnEnter,
                     clickToInteract      = entry.clickToInteract,
+                    bones                = entry.bones,
                 }
             end
         end
@@ -172,8 +176,77 @@ end
 
 BlackterioCustomAnims.GetConfig = GetCachedConfig
 
+--[[----------------------------------------
+    Animation target: a pose parameter, or bones
+    ("bones" in GetAdvancedAnimationConfig)
+------------------------------------------]]
+
+local function GetAnimBones( config, animName )
+    local override = config.animOverrides and config.animOverrides[animName]
+    return override and override.bones
+end
+
+-- ManipulateBonePosition works in the parent bone's axes: an offset measured there would stay
+-- put while a door turns, so it's given in the bone's own axes and turned along with the bone
+local function ToParentAxes( vehicle, id, offset )
+    local bone   = vehicle:GetBoneMatrix( id )
+    local parent = vehicle:GetBoneMatrix( vehicle:GetBoneParent( id ) )
+
+    if bone and parent then
+        local _, angles = WorldToLocal( vector_origin, bone:GetAngles(), vector_origin, parent:GetAngles() )
+        offset:Rotate( angles )
+    end
+
+    return offset
+end
+
+-- value goes from 0 (closed) to 1 (open); pos / ang of each bone are the values at 1,
+-- both in the bone's own axes
+local function SetAnimationValue( vehicle, config, animName, value )
+    local bones = GetAnimBones( config, animName )
+
+    if not bones then
+        vehicle:SetPoseParameter( animName, value )
+        return
+    end
+
+    for _, bone in ipairs( bones ) do
+        local id = vehicle:LookupBone( bone.name )
+
+        if id then
+            if bone.pos then vehicle:ManipulateBonePosition( id, ToParentAxes( vehicle, id, bone.pos * value ) ) end
+            if bone.ang then vehicle:ManipulateBoneAngles( id, bone.ang * value ) end
+        end
+    end
+end
+
+-- Whether the model has something this animation can move
+local function HasAnimationTarget( vehicle, config, animName )
+    local bones = GetAnimBones( config, animName )
+    if not bones then return vehicle:LookupPoseParameter( animName ) >= 0 end
+
+    for _, bone in ipairs( bones ) do
+        if vehicle:LookupBone( bone.name ) then return true end
+    end
+
+    return false
+end
+
+BlackterioCustomAnims.SetAnimationValue = SetAnimationValue
+BlackterioCustomAnims.HasAnimationTarget = HasAnimationTarget
+
 function BlackterioCustomAnims.InvalidateConfig( vehicle )
     if not IsValid( vehicle ) then return end
+
+    -- Bones moved by the old config go back to their place (only the client animates)
+    local config = vehicle._bcaConfig
+
+    if vehicle._bcaLerp and config and config.animOverrides then
+        for animName, override in pairs( config.animOverrides ) do
+            if override.bones then SetAnimationValue( vehicle, config, animName, 0 ) end
+        end
+    end
+
     vehicle._bcaConfig = nil
     vehicle._bcaLerp = nil
     -- Caches of the aim-to-toggle system (Blackterio_Custom_Anims_Aim.lua)
@@ -414,9 +487,9 @@ function BlackterioCustomAnims.UpdateAnimations( vehicle )
                 end
 
                 data.poseValues[i] = newValue
-                vehicle:SetPoseParameter( paramName, newValue )
+                SetAnimationValue( vehicle, config, paramName, newValue )
             else
-                vehicle:SetPoseParameter( paramName, targetValue )
+                SetAnimationValue( vehicle, config, paramName, targetValue )
             end
         end
     end
