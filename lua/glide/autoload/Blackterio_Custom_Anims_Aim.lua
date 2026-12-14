@@ -13,9 +13,9 @@
 
     Detection runs on the CLIENT, because only the client animates
     the bones. For each animation, the bones that its pose parameter
-    (or its "bones" entry) moves are found once per model (0 -> 1
-    sweep), and the model's hitboxes on those bones become the aim
-    targets.
+    moves are found once per model (0 -> 1 sweep; a "bones" entry
+    already lists them), and the model's hitboxes on those bones
+    become the aim targets.
 
     The SERVER validates the request and calls the same
     ToggleAnimation used by the keybinds: one bitmask, one cooldown,
@@ -618,6 +618,28 @@ local function BoneMovement( a, b )
     return movement
 end
 
+-- The bones of a "bones" animation are already known, no sweep needed: the listed ones
+-- and their children (a parent always comes before its children)
+local function ListedBones( vehicle, bones, boneCount )
+    local listed = {}
+
+    for _, bone in ipairs( bones ) do
+        local id = vehicle:LookupBone( bone.name )
+        if id then listed[id] = true end
+    end
+
+    local moved = { n = 0 }
+
+    for bone = 0, boneCount - 1 do
+        if listed[bone] or moved[vehicle:GetBoneParent( bone )] then
+            moved[bone] = true
+            moved.n = moved.n + 1
+        end
+    end
+
+    return moved
+end
+
 -- isEligible picks the animations that get hitboxes (default: aim-to-toggle)
 local function BuildPartMap( vehicle, config, isEligible )
     isEligible = isEligible or IsAimEligible
@@ -636,6 +658,13 @@ local function BuildPartMap( vehicle, config, isEligible )
         local poseName = config.names[i]
 
         if poseName and isEligible( config, i ) and BlackterioCustomAnims.HasAnimationTarget( vehicle, config, poseName ) then
+            local override = GetOverride( config, poseName )
+
+            if override and override.bones then
+                movedBy[i] = ListedBones( vehicle, override.bones, boneCount )
+                continue
+            end
+
             -- Each pose is captured twice. A jigglebone keeps moving between captures of the
             -- same pose (noise) and only sometimes gets over the epsilon, so a bone counts as
             -- moved by the animation only if even its smallest closed -> open difference
