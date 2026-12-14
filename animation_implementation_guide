@@ -17,7 +17,7 @@ DEFINE_BASECLASS( "base_glide_car" ) -- strictly necessary if you wanna make sup
 -- Custom config for doors animations
 function ENT:GetAnimationConfig()
     return {
-        count = 2, -- Animation count (32 max). Keys exist for the first 9; the rest open by aiming or clicking
+        count = 2, -- Animation count (64 max). Keys exist for the first 9; the rest open by aiming or clicking
         names = { "doorfront", "doorback" }, -- pose parameter names, IN ORDER
 
         -- Sounds: omit these two keys to use the addon's default bus door
@@ -97,7 +97,7 @@ end
 ## Optional: query a door's state from your own code (works on server and client)
 
 ```
-    local isOpen = BlackterioCustomAnims.GetAnimationState( self, 1 ) -- animation index 1-32
+    local isOpen = BlackterioCustomAnims.GetAnimationState( self, 1 ) -- animation index 1-64
 ```
 
 ## Aim to open (doors, hood, trunk)

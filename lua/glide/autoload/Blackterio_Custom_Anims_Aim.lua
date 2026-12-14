@@ -129,7 +129,7 @@ local function IsClickEligible( config, animIndex )
     return config.clickToInteract == true
 end
 
--- Switches of the extra functions: click targets after the animations (ids 33-38).
+-- Switches of the extra functions: click targets after the animations (ids 65-70).
 --   flag    = config key that turns the click on
 --   feature = config key of the function itself (its pose parameter has to be animated)
 --   pose    = key of config.poseParameters with the pose that moves the switch

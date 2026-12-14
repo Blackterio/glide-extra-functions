@@ -4,15 +4,16 @@ Glide.Print( "%s - By Blackterio", "Custom Animations Control" )
 
 --[[----------------------------------------
     Custom Animations Control System
-    Control up to 32 animations; 1-9 have
+    Control up to 64 animations; 1-9 have
     customizable keys, the rest are opened by
     aiming or clicking
 
-    State is stored in a NW2Int bitmask on the vehicle
-    ("blackterio_anims", bit N-1 = animation N open).
+    State is stored in two NW2Int bitmasks on the vehicle:
+    "blackterio_anims" (animations 1-32, bit N-1 = animation N open)
+    and "blackterio_anims_2" (animations 33-64).
     The server is authoritative; clients (including late
     joiners and players re-entering the PVS) read the
-    bitmask every frame and animate towards it.
+    bitmasks every frame and animate towards them.
 ------------------------------------------]]
 
 -- Public namespace
@@ -37,14 +38,38 @@ BlackterioCustomAnims = BlackterioCustomAnims or {}
 
 -- Global cooldown (seconds) applied to every animation toggle.
 local ANIM_COOLDOWN  = 0.5
-local MAX_ANIMATIONS = 32   -- one bit each in blackterio_anims (NW2Int)
+local MAX_ANIMATIONS = 64   -- one bit each, 32 per NW2Int
+
+-- Bone manipulations stay on the entity, so still bones aren't computed every frame
+local BONE_SETTLE  = 0.25   -- seconds: the offset is measured on the previous frame's bone
+local BONE_REFRESH = 0.5    -- seconds between writes, in case the game drops them
 
 BlackterioCustomAnims.MAX_ANIMATIONS = MAX_ANIMATIONS
 
--- Networked bitmask holding the open/closed state of all animations
-local NW_ANIMS = "blackterio_anims"
+-- Networked bitmasks holding the open/closed state of all animations
+local NW_ANIMS_LOW  = "blackterio_anims"     -- 1-32
+local NW_ANIMS_HIGH = "blackterio_anims_2"   -- 33-64
 
-local bit_band, bit_bxor, bit_lshift = bit.band, bit.bxor, bit.lshift
+local bit_band, bit_bor, bit_bxor, bit_lshift = bit.band, bit.bor, bit.bxor, bit.lshift
+
+local function GetAnimBits( vehicle )
+    return vehicle:GetNW2Int( NW_ANIMS_LOW, 0 ), vehicle:GetNW2Int( NW_ANIMS_HIGH, 0 )
+end
+
+local function SetAnimBits( vehicle, low, high )
+    vehicle:SetNW2Int( NW_ANIMS_LOW, low )
+    vehicle:SetNW2Int( NW_ANIMS_HIGH, high )
+end
+
+-- The bitmask that holds an animation (one of the two given) and its bit in it
+local function AnimBit( animIndex, low, high )
+    if animIndex > 32 then return high, bit_lshift( 1, animIndex - 33 ) end
+    return low, bit_lshift( 1, animIndex - 1 )
+end
+
+local function IsOpenIn( animIndex, low, high )
+    return bit_band( AnimBit( animIndex, low, high ) ) ~= 0
+end
 
 --[[----------------------------------------
     Input group setup
@@ -289,12 +314,12 @@ local function ToggleAnimation( vehicle, animIndex )
     if ( now - ( cooldowns[animIndex] or 0 ) ) < ANIM_COOLDOWN then return end
     cooldowns[animIndex] = now
 
-    local bits = vehicle:GetNW2Int( NW_ANIMS, 0 )
-    local mask = bit_lshift( 1, animIndex - 1 )
-    local newState = bit_band( bits, mask ) == 0
+    local low, high = GetAnimBits( vehicle )
+    local newState = not IsOpenIn( animIndex, low, high )
 
     -- Flip the bit; clients pick this up in UpdateAnimations
-    vehicle:SetNW2Int( NW_ANIMS, bit_bxor( bits, mask ) )
+    local bits, mask = AnimBit( animIndex, low, high )
+    vehicle:SetNW2Int( animIndex > 32 and NW_ANIMS_HIGH or NW_ANIMS_LOW, bit_bxor( bits, mask ) )
 
     local animName             = config.names[animIndex]
     local override             = config.animOverrides and config.animOverrides[animName]
@@ -338,7 +363,7 @@ local function ToggleAllAnimations( vehicle )
     if ( now - ( cooldowns[0] or 0 ) ) < ANIM_COOLDOWN then return end
     cooldowns[0] = now
 
-    local bits = vehicle:GetNW2Int( NW_ANIMS, 0 )
+    local low, high = GetAnimBits( vehicle )
 
     -- Open all if any is closed; close all if all are open.
     -- Animations with isDoor == false are excluded from this toggle.
@@ -346,7 +371,7 @@ local function ToggleAllAnimations( vehicle )
     for i = 1, config.count do
         local animName = config.names[i]
         if GetAnimParam( config, animName, "isDoor" ) ~= false
-            and bit_band( bits, bit_lshift( 1, i - 1 ) ) == 0 then
+            and not IsOpenIn( i, low, high ) then
             shouldOpen = true
             break
         end
@@ -355,16 +380,18 @@ local function ToggleAllAnimations( vehicle )
     for i = 1, config.count do
         local animName = config.names[i]
         if GetAnimParam( config, animName, "isDoor" ) ~= false then
-            local mask = bit_lshift( 1, i - 1 )
+            local bits, mask = AnimBit( i, low, high )
             if shouldOpen then
-                bits = bit.bor( bits, mask )
+                bits = bit_bor( bits, mask )
             elseif bit_band( bits, mask ) ~= 0 then
                 bits = bit_bxor( bits, mask )
             end
+
+            if i > 32 then high = bits else low = bits end
         end
     end
 
-    vehicle:SetNW2Int( NW_ANIMS, bits )
+    SetAnimBits( vehicle, low, high )
 
     local snd
     if config.soundFollowsDuration then
@@ -384,7 +411,7 @@ end
 -- Returns whether an animation is currently open (works on both realms).
 function BlackterioCustomAnims.GetAnimationState( vehicle, animIndex )
     if not IsValid( vehicle ) then return false end
-    return bit_band( vehicle:GetNW2Int( NW_ANIMS, 0 ), bit_lshift( 1, animIndex - 1 ) ) ~= 0
+    return IsOpenIn( animIndex, GetAnimBits( vehicle ) )
 end
 
 function BlackterioCustomAnims.UpdateAnimations( vehicle )
@@ -393,17 +420,18 @@ function BlackterioCustomAnims.UpdateAnimations( vehicle )
     local config = GetCachedConfig( vehicle )
     if not config then return end
 
-    local bits = vehicle:GetNW2Int( NW_ANIMS, 0 )
+    local low, high = GetAnimBits( vehicle )
     local data = vehicle._bcaLerp
 
     if not data then
         -- First frame for this entity on this client: snap straight to the
         -- networked state, so late joiners / full updates / PVS re-entries
         -- see doors already in their real position instead of closed.
-        data = { poseValues = {}, targetValues = {}, startValues = {}, startTimes = {}, durations = {}, lastBits = bits }
+        data = { poseValues = {}, targetValues = {}, startValues = {}, startTimes = {}, durations = {}, lastLow = low, lastHigh = high,
+            settleUntil = CurTime() + BONE_SETTLE, nextBoneWrite = 0 }
 
         for i = 1, MAX_ANIMATIONS do
-            local v = bit_band( bits, bit_lshift( 1, i - 1 ) ) ~= 0 and 1 or 0
+            local v = IsOpenIn( i, low, high ) and 1 or 0
             local animName = config.names[i]
             data.poseValues[i]   = v
             data.targetValues[i] = v
@@ -414,7 +442,7 @@ function BlackterioCustomAnims.UpdateAnimations( vehicle )
 
         vehicle._bcaLerp = data
 
-    elseif bits ~= data.lastBits then
+    elseif low ~= data.lastLow or high ~= data.lastHigh then
         -- Server toggled something: update targets for the changed bits only.
         -- The animation is TIME-based (start value + start time + duration):
         -- easing is applied to the overall progress, so it takes exactly
@@ -422,21 +450,26 @@ function BlackterioCustomAnims.UpdateAnimations( vehicle )
         -- (The old code applied the easing to a per-frame fraction, which
         -- made doors move faster at LOWER frame rates.)
         for i = 1, config.count do
-            local mask = bit_lshift( 1, i - 1 )
-            if bit_band( bits, mask ) ~= bit_band( data.lastBits, mask ) then
+            local open = IsOpenIn( i, low, high )
+            if open ~= IsOpenIn( i, data.lastLow, data.lastHigh ) then
                 local animName = config.names[i]
-                data.targetValues[i] = bit_band( bits, mask ) ~= 0 and 1 or 0
+                data.targetValues[i] = open and 1 or 0
                 data.startValues[i]  = data.poseValues[i]
                 data.startTimes[i]   = CurTime()
                 data.durations[i]    = GetAnimParam( config, animName, "duration" ) or 2.0
             end
         end
 
-        data.lastBits = bits
+        data.lastLow, data.lastHigh = low, high
+        data.settleUntil = CurTime() + BONE_SETTLE
     end
 
     local now               = CurTime()
     local finishSoundsFired = {}
+
+    -- All the bones are written while something moves (one can turn another's axes)
+    local writeStillBones = now < ( data.settleUntil or 0 ) or now >= ( data.nextBoneWrite or 0 )   -- nil after autorefresh
+    if writeStillBones then data.nextBoneWrite = now + BONE_REFRESH end
 
     for i = 1, config.count do
         local paramName = config.names[i]
@@ -487,8 +520,11 @@ function BlackterioCustomAnims.UpdateAnimations( vehicle )
                 end
 
                 data.poseValues[i] = newValue
+                data.settleUntil = now + BONE_SETTLE
                 SetAnimationValue( vehicle, config, paramName, newValue )
-            else
+
+            -- Pose parameters have to be written every frame
+            elseif writeStillBones or not GetAnimBones( config, paramName ) then
                 SetAnimationValue( vehicle, config, paramName, targetValue )
             end
         end
