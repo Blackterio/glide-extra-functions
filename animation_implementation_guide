@@ -22,6 +22,9 @@ function ENT:GetAnimationConfig()
 
         -- Sounds: omit these two keys to use the addon's default bus door
         -- sounds. Use "" to disable a sound entirely.
+        -- Each animation's sound plays from the part that moves (the center of its
+        -- hitboxes) and follows the vehicle. An animation without a hitbox, and
+        -- "open all", play from the origin of the vehicle.
         initialSound = "blackterios_glide_vehicles/doors/caropen.wav",
         finishSound  = "blackterios_glide_vehicles/doors/carclose.wav",
 

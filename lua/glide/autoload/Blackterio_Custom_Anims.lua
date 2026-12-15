@@ -44,6 +44,10 @@ local MAX_ANIMATIONS = 64   -- one bit each, 32 per NW2Int
 local BONE_SETTLE  = 0.25   -- seconds: the offset is measured on the previous frame's bone
 local BONE_REFRESH = 0.5    -- seconds between writes, in case the game drops them
 
+-- Looking for the place each animation sounds from (part maps, Blackterio_Custom_Anims_Aim.lua)
+local CENTER_TRIES = 10
+local CENTER_RETRY = 0.3     -- seconds between tries
+
 BlackterioCustomAnims.MAX_ANIMATIONS = MAX_ANIMATIONS
 
 -- Networked bitmasks holding the open/closed state of all animations
@@ -260,6 +264,63 @@ end
 BlackterioCustomAnims.SetAnimationValue = SetAnimationValue
 BlackterioCustomAnims.HasAnimationTarget = HasAnimationTarget
 
+--[[----------------------------------------
+    Sound emitters (CLIENT): each animation
+    sounds from its own part, not from the
+    origin of the vehicle
+------------------------------------------]]
+
+-- Any model, it is never drawn
+local EMITTER_MODEL = "models/hunter/blocks/cube025x025x025.mdl"
+
+local function RemoveSoundEmitters( vehicle )
+    local emitters = vehicle._bcaEmitters
+    if not emitters then return end
+
+    for _, emitter in pairs( emitters ) do
+        if IsValid( emitter ) then emitter:Remove() end
+    end
+
+    vehicle._bcaEmitters = nil
+end
+
+-- Where the sounds of an animation play from: an invisible model that follows the vehicle,
+-- placed at the center of the animation's part (GetPartCenter, Blackterio_Custom_Anims_Aim.lua).
+-- The vehicle itself (its origin) while the part isn't known
+local function GetSoundEmitter( vehicle, animIndex )
+    local emitters = vehicle._bcaEmitters
+    local emitter  = emitters and emitters[animIndex]
+
+    if IsValid( emitter ) then return emitter end
+
+    local center = BlackterioCustomAnims.GetPartCenter and BlackterioCustomAnims.GetPartCenter( vehicle, animIndex )
+    if not center then return vehicle end
+
+    emitter = ClientsideModel( EMITTER_MODEL )
+    if not IsValid( emitter ) then return vehicle end
+
+    if not emitters then
+        emitters = {}
+        vehicle._bcaEmitters = emitters
+        vehicle:CallOnRemove( "BlackterioSoundEmitters", RemoveSoundEmitters )
+    end
+
+    emitter:SetNoDraw( true )
+    emitter:SetParent( vehicle )
+    emitter:SetLocalPos( center )
+    emitters[animIndex] = emitter
+
+    return emitter
+end
+
+-- animIndex = nil (or false): from the origin of the vehicle
+local function EmitAnimSound( vehicle, animIndex, snd )
+    if not snd or snd == "" then return end
+
+    local source = animIndex and GetSoundEmitter( vehicle, animIndex ) or vehicle
+    source:EmitSound( snd, 70, 100, 1, CHAN_AUTO )
+end
+
 function BlackterioCustomAnims.InvalidateConfig( vehicle )
     if not IsValid( vehicle ) then return end
 
@@ -272,8 +333,11 @@ function BlackterioCustomAnims.InvalidateConfig( vehicle )
         end
     end
 
+    RemoveSoundEmitters( vehicle )
+
     vehicle._bcaConfig = nil
     vehicle._bcaLerp = nil
+    vehicle._bcaCenters = nil
     -- Caches of the aim-to-toggle system (Blackterio_Custom_Anims_Aim.lua)
     vehicle._bcaAimParts = nil
     vehicle._bcaClickParts = nil
@@ -304,7 +368,8 @@ local function ToggleAnimation( vehicle, animIndex )
     local config = GetCachedConfig( vehicle )
     if not config or animIndex > config.count then return end
 
-    -- Global cooldown gate: blocks animation and sound together
+    -- Global cooldown gate. The sounds play on each client when it sees the bit change
+    -- (UpdateAnimations), from the part that moves
     local now = CurTime()
     local cooldowns = vehicle._bcaCooldown
     if not cooldowns then
@@ -315,31 +380,10 @@ local function ToggleAnimation( vehicle, animIndex )
     cooldowns[animIndex] = now
 
     local low, high = GetAnimBits( vehicle )
-    local newState = not IsOpenIn( animIndex, low, high )
 
     -- Flip the bit; clients pick this up in UpdateAnimations
     local bits, mask = AnimBit( animIndex, low, high )
     vehicle:SetNW2Int( animIndex > 32 and NW_ANIMS_HIGH or NW_ANIMS_LOW, bit_bxor( bits, mask ) )
-
-    local animName             = config.names[animIndex]
-    local override             = config.animOverrides and config.animOverrides[animName]
-    local soundFollowsDuration = GetAnimParam( config, animName, "soundFollowsDuration" )
-
-    local snd
-    if soundFollowsDuration then
-        if newState then
-            snd = ( override and override.customInitialSound ) or config.initialSound
-        end
-    else
-        if newState then
-            snd = ( override and override.customInitialSound ) or config.initialSound
-        else
-            snd = ( override and override.customFinishSound ) or config.finishSound
-        end
-    end
-    if snd and snd ~= "" then
-        vehicle:EmitSound( snd, 70, 100, 1, CHAN_AUTO )
-    end
 end
 
 -- Shared with the aim-to-toggle system, so keybinds and aiming go through
@@ -392,16 +436,6 @@ local function ToggleAllAnimations( vehicle )
     end
 
     SetAnimBits( vehicle, low, high )
-
-    local snd
-    if config.soundFollowsDuration then
-        if shouldOpen then snd = config.initialSound end
-    else
-        snd = shouldOpen and config.initialSound or config.finishSound
-    end
-    if snd and snd ~= "" then
-        vehicle:EmitSound( snd, 70, 100, 1, CHAN_AUTO )
-    end
 end
 
 --[[----------------------------------------
@@ -412,6 +446,25 @@ end
 function BlackterioCustomAnims.GetAnimationState( vehicle, animIndex )
     if not IsValid( vehicle ) then return false end
     return IsOpenIn( animIndex, GetAnimBits( vehicle ) )
+end
+
+-- The sound of a toggle this client has just seen (the server only flips the bit). One
+-- animation sounds from its own part; several at once ("open all") share one sound from
+-- the origin of the vehicle
+local function PlayToggleSound( vehicle, config, index, count, open )
+    if count == 0 then return end
+
+    local animName = count == 1 and config.names[index]
+    local override = animName and config.animOverrides and config.animOverrides[animName]
+
+    local snd
+    if open then
+        snd = ( override and override.customInitialSound ) or config.initialSound
+    elseif not GetAnimParam( config, animName, "soundFollowsDuration" ) then
+        snd = ( override and override.customFinishSound ) or config.finishSound
+    end
+
+    EmitAnimSound( vehicle, animName and index, snd )
 end
 
 function BlackterioCustomAnims.UpdateAnimations( vehicle )
@@ -449,9 +502,14 @@ function BlackterioCustomAnims.UpdateAnimations( vehicle )
         -- `duration` seconds on every client regardless of frame rate.
         -- (The old code applied the easing to a per-frame fraction, which
         -- made doors move faster at LOWER frame rates.)
+        local changedCount, changedIndex, changedOpen = 0, nil, false
+
         for i = 1, config.count do
             local open = IsOpenIn( i, low, high )
             if open ~= IsOpenIn( i, data.lastLow, data.lastHigh ) then
+                changedCount = changedCount + 1
+                changedIndex, changedOpen = i, open
+
                 local animName = config.names[i]
                 data.targetValues[i] = open and 1 or 0
                 data.startValues[i]  = data.poseValues[i]
@@ -462,6 +520,8 @@ function BlackterioCustomAnims.UpdateAnimations( vehicle )
 
         data.lastLow, data.lastHigh = low, high
         data.settleUntil = CurTime() + BONE_SETTLE
+
+        PlayToggleSound( vehicle, config, changedIndex, changedCount, changedOpen )
     end
 
     local now               = CurTime()
@@ -514,7 +574,7 @@ function BlackterioCustomAnims.UpdateAnimations( vehicle )
                     local snd = ( override and override.customFinishSound ) or config.finishSound
 
                     if soundFollowsDuration and startValue > 0.001 and snd and snd ~= "" and not finishSoundsFired[snd] then
-                        vehicle:EmitSound( snd, 70, 100, 1, CHAN_AUTO )
+                        EmitAnimSound( vehicle, i, snd )
                         finishSoundsFired[snd] = true
                     end
                 end
@@ -528,6 +588,15 @@ function BlackterioCustomAnims.UpdateAnimations( vehicle )
                 SetAnimationValue( vehicle, config, paramName, targetValue )
             end
         end
+    end
+
+    -- Find where each animation sounds from before the first toggle (builds the part maps,
+    -- a few tries at most: a model whose bones never get ready shouldn't be rebuilt forever)
+    if not vehicle._bcaCenters and ( data.centerTries or 0 ) < CENTER_TRIES and now >= ( data.nextCenterTry or 0 ) then
+        data.centerTries   = ( data.centerTries or 0 ) + 1
+        data.nextCenterTry = now + CENTER_RETRY
+
+        if BlackterioCustomAnims.GetPartCenter then BlackterioCustomAnims.GetPartCenter( vehicle ) end
     end
 end
 

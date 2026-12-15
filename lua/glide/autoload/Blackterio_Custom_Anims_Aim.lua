@@ -938,6 +938,59 @@ function BlackterioCustomAnims.GetClickPartMap( vehicle )
     return parts
 end
 
+-- Adds the center of each animation's hitboxes (local to the vehicle) to `centers`,
+-- skipping the animations that already have one
+local function AddPartCenters( vehicle, centers, parts )
+    local sums = {}
+
+    for _, part in ipairs( parts ) do
+        local index = part.animIndex
+        local m     = index < SWITCH_FIRST and not centers[index] and vehicle:GetBoneMatrix( part.bone )
+
+        if m then
+            local world = LocalToWorld( ( part.mins + part.maxs ) * 0.5, angle_zero, m:GetTranslation(), m:GetAngles() )
+            local sum   = sums[index]
+
+            if sum then
+                sum[1]:Add( vehicle:WorldToLocal( world ) )
+                sum[2] = sum[2] + 1
+            else
+                sums[index] = { vehicle:WorldToLocal( world ), 1 }
+            end
+        end
+    end
+
+    for index, sum in pairs( sums ) do
+        centers[index] = sum[1] / sum[2]
+    end
+end
+
+-- Where an animation sounds from: the center of its hitboxes, local to the vehicle (door
+-- and window hitboxes first, then the clickable ones). Nil while the part maps are still
+-- being built, and for an animation without hitbox. Cached on the entity once known
+function BlackterioCustomAnims.GetPartCenter( vehicle, animIndex )
+    local centers = vehicle._bcaCenters
+    if centers then return centers[animIndex] end
+
+    BlackterioCustomAnims.GetAimPartMap( vehicle )
+    BlackterioCustomAnims.GetClickPartMap( vehicle )
+
+    local aim, click = vehicle._bcaAimParts, vehicle._bcaClickParts
+    if aim == nil or click == nil then return nil end   -- a map isn't ready (false = the vehicle has none)
+
+    centers = {}
+
+    if aim then AddPartCenters( vehicle, centers, aim ) end
+    if click then AddPartCenters( vehicle, centers, click ) end
+
+    -- The bones had no matrix yet: try again later
+    if next( centers ) == nil and ( ( aim and #aim > 0 ) or ( click and #click > 0 ) ) then return nil end
+
+    vehicle._bcaCenters = centers
+
+    return centers[animIndex]
+end
+
 --[[----------------------------------------
     CLIENT: what is the player aiming at
 ------------------------------------------]]

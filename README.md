@@ -22,7 +22,7 @@ Extra functions for developers to use in Glide vehicles: pedals, gauges, wipers,
 - Looping engine animations that follow the RPM (belts, fan...)
 - Editable LED destination sign (3D2D, with marquee, line number, several lines and optional transparent background) and electronic speed limiter, both editable from "Edit Properties"
 - Painted destination text (always visible, darkened by the light of the world), curved signs, several signs per vehicle and sign changes by skin and bodygroup
-- Support for up to 64 doors/animations (by pose parameter or bone) with sounds, and customizable keys for the first 9
+- Support for up to 64 doors/animations (by pose parameter or bone) with sounds that play from the part that moves, and customizable keys for the first 9
 - Translated to English, Spanish, French, Portuguese, Russian, Turkish, Ukrainian and Chinese
 
 ### Player interaction
